@@ -2,13 +2,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// Mock apiClient before server.ts is imported — it calls getClientConfig() at
-// module level which requires DOKPLOY_URL/DOKPLOY_API_KEY env vars.
-vi.mock("./utils/apiClient.js", () => ({
-  default: { get: vi.fn(), post: vi.fn() },
-  setAuthToken: vi.fn(),
-  clearAuthToken: vi.fn(),
-}));
+const apiGet = vi.fn();
+const apiPost = vi.fn();
+const getApiClient = vi.fn(() => ({ get: apiGet, post: apiPost }));
+
+vi.mock("./utils/apiClient.js", () => ({ getApiClient }));
 
 const { createServer } = await import("./server.js");
 const { generatedTools } = await import("./generated/tools.js");
@@ -17,6 +15,12 @@ function countByTags(tags: string[]): number {
   const wanted = new Set(tags.map((tag) => tag.toLowerCase()));
   return generatedTools.filter((tool) => wanted.has(tool.tag.toLowerCase())).length;
 }
+
+const SINGLE = {
+  instances: [{ name: "default", url: "https://one.example", apiKey: "k1" }],
+  ttlMs: 30 * 60_000,
+  ttlMode: "idle" as const,
+};
 
 describe("MCP server tools/list", () => {
   const toolsetEnvVars = ["DOKPLOY_ENABLED_TAGS", "DOKPLOY_DISABLED_TAGS", "DOKPLOY_TOOL_PRESET"];
@@ -28,7 +32,13 @@ describe("MCP server tools/list", () => {
   });
 
   async function getToolList() {
-    const server = createServer();
+    const tools = await getAllTools();
+    // The instance tools are always loaded; the filter tests look at API tools.
+    return tools.filter((tool) => !tool.name.startsWith("dokploy-"));
+  }
+
+  async function getAllTools() {
+    const server = createServer({ instanceSettings: SINGLE });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -37,6 +47,13 @@ describe("MCP server tools/list", () => {
     await client.close();
     return tools;
   }
+
+  it("always loads dokploy-list-instances, even with a preset", async () => {
+    process.env.DOKPLOY_TOOL_PRESET = "minimal";
+    const names = (await getAllTools()).map((tool) => tool.name);
+    expect(names).toContain("dokploy-list-instances");
+    expect(names).not.toContain("dokploy-use-instance");
+  });
 
   it("returns tools", async () => {
     const tools = await getToolList();
@@ -212,5 +229,89 @@ describe("MCP server tools/list", () => {
         `tool "${tool.name}" inputSchema is missing type`,
       ).toBe("object");
     }
+  });
+});
+
+describe("multiple Dokploy instances", () => {
+  const MULTI = {
+    instances: [
+      { name: "acronomus", url: "https://a.example", apiKey: "ka" },
+      { name: "latvs", url: "https://l.example", apiKey: "kl" },
+    ],
+    ttlMs: 30 * 60_000,
+    ttlMode: "idle" as const,
+  };
+
+  async function connect(settings = MULTI) {
+    const server = createServer({ instanceSettings: settings });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    await client.connect(clientTransport);
+    return client;
+  }
+
+  function text(result: unknown): Record<string, unknown> {
+    const content = (result as { content: { text: string }[] }).content;
+    return JSON.parse(content[0].text);
+  }
+
+  afterEach(() => {
+    apiGet.mockReset();
+    getApiClient.mockClear();
+  });
+
+  it("exposes dokploy-use-instance with the configured names", async () => {
+    const client = await connect();
+    const { tools } = await client.listTools();
+    const useTool = tools.find((tool) => tool.name === "dokploy-use-instance");
+    expect(useTool).toBeDefined();
+    const props = useTool?.inputSchema.properties as Record<string, { enum?: string[] }>;
+    expect(props.instance.enum).toEqual(["acronomus", "latvs"]);
+    await client.close();
+  });
+
+  it("refuses API tools until an instance is selected", async () => {
+    const client = await connect();
+    const result = await client.callTool({ name: "project-all", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(String(text(result).error)).toContain("dokploy-use-instance");
+    expect(apiGet).not.toHaveBeenCalled();
+    await client.close();
+  });
+
+  it("sends API calls to the selected instance", async () => {
+    apiGet.mockResolvedValue({ data: [] });
+    const client = await connect();
+
+    await client.callTool({ name: "dokploy-use-instance", arguments: { instance: "latvs" } });
+    const result = await client.callTool({ name: "project-all", arguments: {} });
+
+    expect(result.isError).toBeFalsy();
+    expect(getApiClient).toHaveBeenLastCalledWith(MULTI.instances[1]);
+    expect(String(text(result).message)).toContain('"latvs"');
+    await client.close();
+  });
+
+  it("keeps the selection per MCP session", async () => {
+    apiGet.mockResolvedValue({ data: [] });
+    const first = await connect();
+    const second = await connect();
+
+    await first.callTool({ name: "dokploy-use-instance", arguments: { instance: "acronomus" } });
+    const other = await second.callTool({ name: "project-all", arguments: {} });
+
+    expect(other.isError).toBe(true);
+    await first.close();
+    await second.close();
+  });
+
+  it("uses the only instance without a selection", async () => {
+    apiGet.mockResolvedValue({ data: [] });
+    const client = await connect(SINGLE);
+    const result = await client.callTool({ name: "project-all", arguments: {} });
+    expect(result.isError).toBeFalsy();
+    expect(getApiClient).toHaveBeenLastCalledWith(SINGLE.instances[0]);
+    await client.close();
   });
 });

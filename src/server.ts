@@ -4,6 +4,12 @@ import type { ZodObject, ZodRawShape } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { generatedTools } from "./generated/tools.js";
 import { createHandler } from "./handler.js";
+import { createInstanceTools } from "./instanceTools.js";
+import {
+  InstanceSelection,
+  type InstanceSettings,
+  loadInstanceSettings,
+} from "./utils/instances.js";
 import { createLogger } from "./utils/logger.js";
 
 const logger = createLogger("MCP-Server");
@@ -152,13 +158,35 @@ function toDraft2020_12JsonSchema(schema: ZodObject<ZodRawShape>): Record<string
   return result;
 }
 
-export function createServer() {
+export interface CreateServerOptions {
+  /** Defaults to the settings read from the environment. */
+  instanceSettings?: InstanceSettings;
+}
+
+/**
+ * Builds one MCP server. Call it once per MCP session: the instance chosen with
+ * dokploy-use-instance lives in the returned server, so each conversation keeps
+ * its own selection.
+ */
+export function createServer(options: CreateServerOptions = {}) {
   const server = new McpServer({
     name: "dokploy",
     version: "2.0.0",
   });
 
+  const selection = new InstanceSelection(options.instanceSettings ?? loadInstanceSettings());
+  const instanceTools = createInstanceTools(selection);
   const tools = getEnabledTools();
+
+  for (const tool of instanceTools) {
+    server.tool(
+      tool.name,
+      tool.description,
+      tool.schema.shape,
+      tool.annotations ?? {},
+      tool.handler,
+    );
+  }
 
   for (const tool of tools) {
     server.tool(
@@ -166,11 +194,11 @@ export function createServer() {
       tool.description,
       tool.schema.shape,
       tool.annotations ?? {},
-      createHandler(tool),
+      createHandler(tool, selection),
     );
   }
 
-  const toolList = tools.map((tool) => ({
+  const toolList = [...instanceTools, ...tools].map((tool) => ({
     name: tool.name,
     description: tool.description,
     inputSchema: toDraft2020_12JsonSchema(tool.schema),

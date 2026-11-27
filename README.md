@@ -323,6 +323,60 @@ For Dokploy instances behind Cloudflare Access or a similar reverse proxy, pass 
 DOKPLOY_CUSTOM_HEADERS='{"CF-Access-Client-Id":"your-client-id.access","CF-Access-Client-Secret":"your-client-secret"}'
 ```
 
+## Multiple Dokploy Instances
+
+This fork can drive several Dokploy servers from one MCP server. List the
+instances in `DOKPLOY_INSTANCES` and give each one its URL and API key:
+
+```bash
+DOKPLOY_INSTANCES=acronomus,latvs
+DOKPLOY_ACRONOMUS_URL=https://dokploy.acronomus.example
+DOKPLOY_ACRONOMUS_API_KEY=...
+DOKPLOY_LATVS_URL=https://dokploy.latvs.example
+DOKPLOY_LATVS_API_KEY=...
+```
+
+The variable names come from the instance name in upper case, with any
+character other than a letter or digit turned into `_` (`my-prod` →
+`DOKPLOY_MY_PROD_URL`).
+
+Two tools are always loaded, whatever preset or tag filter is set:
+
+| Tool | What it does |
+|------|--------------|
+| `dokploy-use-instance` | Chooses the instance every other Dokploy tool acts on in this conversation. Call it before the first Dokploy tool, and again to switch. |
+| `dokploy-list-instances` | Lists the instances, the one in use and when the selection expires. |
+
+Until an instance is chosen, every API tool answers with an error that asks
+for `dokploy-use-instance`, so a call never lands on the wrong server by default.
+
+**One selection per conversation.** The selection belongs to the MCP session:
+in stdio mode each client connection runs its own process, and in HTTP/SSE mode
+the server builds one MCP server per session. Two conversations never share or
+overwrite each other's choice.
+
+**Expiry.** The selection expires after `DOKPLOY_INSTANCE_TTL_MINUTES`
+(default `30`; `0` never expires). With `DOKPLOY_INSTANCE_TTL_MODE=idle`
+(default) every Dokploy call renews it, so it expires after that long without
+use; with `fixed` it expires that long after it was chosen. After it expires,
+the next API tool asks for `dokploy-use-instance` again.
+
+Without `DOKPLOY_INSTANCES`, `DOKPLOY_URL` and `DOKPLOY_API_KEY` work as before:
+one instance (named `default`, or `DOKPLOY_INSTANCE_NAME`), no selection needed,
+and only `dokploy-list-instances` is added.
+
+Claude Code example:
+
+```bash
+claude mcp add dokploy \
+  -e DOKPLOY_INSTANCES=acronomus,latvs \
+  -e DOKPLOY_ACRONOMUS_URL=https://dokploy.acronomus.example \
+  -e DOKPLOY_ACRONOMUS_API_KEY=... \
+  -e DOKPLOY_LATVS_URL=https://dokploy.latvs.example \
+  -e DOKPLOY_LATVS_API_KEY=... \
+  -- node /path/to/dokploy-mcp/build/index.js
+```
+
 ## Transport Modes
 
 This MCP server supports multiple transport modes to suit different use cases:

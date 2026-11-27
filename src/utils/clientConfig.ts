@@ -1,8 +1,10 @@
 import { DEFAULT_REDACTED_FIELDS } from "./redactSensitive.js";
 
+/**
+ * Settings shared by every Dokploy instance. Instance URLs and API keys live in
+ * ./instances.ts.
+ */
 export interface Config {
-  dokployUrl: string;
-  authToken: string;
   customHeaders: Record<string, string>;
   timeout: number;
   retryAttempts: number;
@@ -42,7 +44,7 @@ export function parseCustomHeaders(rawHeaders: string | undefined): Record<strin
 
     if (RESERVED_CUSTOM_HEADER_NAMES.has(name.toLowerCase())) {
       throw new Error(
-        "Environment variable DOKPLOY_CUSTOM_HEADERS cannot override reserved headers x-api-key, content-type, or accept; configure Dokploy authentication with DOKPLOY_API_KEY",
+        "Environment variable DOKPLOY_CUSTOM_HEADERS cannot override reserved headers x-api-key, content-type, or accept; configure Dokploy authentication with DOKPLOY_API_KEY or DOKPLOY_<INSTANCE>_API_KEY",
       );
     }
 
@@ -79,16 +81,6 @@ class ConfigManager {
   }
 
   private loadConfig(): Config {
-    const dokployUrl = process.env.DOKPLOY_URL;
-    const authToken = process.env.DOKPLOY_API_KEY;
-
-    if (!dokployUrl) {
-      throw new Error("Environment variable DOKPLOY_URL is not defined");
-    }
-    if (!authToken) {
-      throw new Error("Environment variable DOKPLOY_API_KEY is not defined");
-    }
-
     const redactEnv = parseBoolean(process.env.DOKPLOY_REDACT_ENV, true);
     const parsedFields =
       process.env.DOKPLOY_REDACT_FIELDS?.split(",")
@@ -97,8 +89,6 @@ class ConfigManager {
     const redactFields = parsedFields.length > 0 ? parsedFields : DEFAULT_REDACTED_FIELDS;
 
     return {
-      dokployUrl,
-      authToken,
       customHeaders: parseCustomHeaders(process.env.DOKPLOY_CUSTOM_HEADERS),
       timeout: parseInt(process.env.DOKPLOY_TIMEOUT || "30000", 10),
       retryAttempts: parseInt(process.env.DOKPLOY_RETRY_ATTEMPTS || "3", 10),
